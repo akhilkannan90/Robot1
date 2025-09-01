@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>災害救助ロボット 登場シーン</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <style>
+    html, body { margin: 0; padding: 0; height: 100%; background: #0b0f14; overflow: hidden; }
+    canvas { display: block; }
+  </style>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<script type="module">
+import * as THREE from 'three';
+
+// =====================================
+// シーン/レンダラー/カメラ
+// =====================================
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x1c2630, 0.018);
+
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1500);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+document.body.appendChild(renderer.domElement);
+
+// =====================================
+// 環境（地面・背景・瓦礫・炎・粉塵）
+// =====================================
+const E = { areaRadius: 60, rubbleCount: 300, fireCount: 7, dustCount: 3000 };
+
+// 地面
+{
+  const groundGeo = new THREE.PlaneGeometry(400, 400);
+  const canvas = document.createElement('canvas');
+  canvas.width = 128; canvas.height = 128;
+  const g = canvas.getContext('2d');
+  g.fillStyle = '#4a565c';
+  g.fillRect(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < 3000; i++){
+    const x = Math.random() * 128, y = Math.random() * 128;
+    const s = Math.random() * 2.5 + 1;
+    g.fillStyle = `rgba(30,34,40,${Math.random() * 0.25})`;
+    g.fillRect(x, y, s, s);
+  }
+  const groundTex = new THREE.CanvasTexture(canvas);
+  groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
+  groundTex.repeat.set(20, 20);
+  const groundMat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.9, metalness: 0.0 });
+  const ground = new THREE.Mesh(groundGeo, groundMat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+}
+
+// 背景ウォール
+{
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024; canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0.00, '#e88a4a');
+  grad.addColorStop(0.55, '#6a7680');
+  grad.addColorStop(1.00, '#1c2630');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const tex = new THREE.CanvasTexture(canvas);
+  const wall = new THREE.Mesh(
+    new THREE.PlaneGeometry(600, 300),
+    new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide })
+  );
+  wall.position.set(0, 150, -E.areaRadius - 80);
+  scene.add(wall);
+}
+
+// 宙を舞う粉塵パーティクル
+let dustParticles;
+{
+    const vertices = [];
+    for (let i = 0; i < E.dustCount; i++) {
+        const x = (Math.random() - 0.5) * E.areaRadius * 2.5;
+        const y = Math.random() * 20;
+        const z = (Math.random() - 0.5) * E.areaRadius * 2.5;
+        vertices.push(x, y, z);
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+    const material = new THREE.PointsMaterial({
+        color: 0x888888,
+        size: 0.05,
+        transparent: true,
+        opacity: 0.5,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+    });
+    dustParticles = new THREE.Points(geometry, material);
+    scene.add(dustParticles);
+}
+
+
+// =====================================
+// ライティング
+// =====================================
+const hemi = new THREE.HemisphereLight(0xdde8ff, 0x1c2630, 0.7);
+scene.add(hemi);
+
+const keyTarget = new THREE.Object3D();
+keyTarget.position.set(0, 1.2, 0);
+scene.add(keyTarget);
+
+const key = new THREE.DirectionalLight(0xfff5e8, 2.0);
+key.position.set(-40, 120, 60);
+key.target = keyTarget;
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.bias = -0.0005;
+scene.add(key);
+
+const rim = new THREE.DirectionalLight(0x88aaff, 1.0);
+rim.position.set(30, 10, -40);
+rim.target = keyTarget;
+scene.add(rim);
+
+const fill = new THREE.PointLight(0xffffff, 0.7, 90);
+scene.add(fill);
+
+const ambient = new THREE.AmbientLight(0xffffff, 0.3);
+scene.add(ambient);
+
+// 瓦礫
+{
+  const boxGeo = new THREE.BoxGeometry(1, 1, 1);
+  const cylGeo = new THREE.CylinderGeometry(0.5, 0.5, 1, 8);
+  for (let i = 0; i < E.rubbleCount; i++) {
+    const geo = Math.random() > 0.3 ? boxGeo : cylGeo;
+    const c = new THREE.Color().setHSL(0.55 + Math.random() * 0.02, 0.15, 0.25 + Math.random() * 0.15);
+    const mat = new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, metalness: 0.05 });
+    const m = new THREE.Mesh(geo, mat);
+    const angle = Math.random() * Math.PI * 2;
+    // ★ ロボット周辺（半径10）には瓦礫を置かないように修正
+    const radius = 10 + Math.random() * (E.areaRadius - 10);
+    m.position.set(Math.cos(angle) * radius, 0.5, Math.sin(angle) * radius);
+    const s = Math.random() * 3 + 0.4;
+    m.scale.set(s, Math.random() * s * 0.5 + 0.3, s);
+    m.rotation.y = Math.random() * Math.PI;
+    m.rotation.x = Math.random() * 0.2;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    scene.add(m);
+  }
+}
+
+// 炎＆煙
+const fireSprites = [];
+const smokeSprites = [];
+const clock = new THREE.Clock();
+{
+  const loader = new THREE.TextureLoader();
+  const spriteTex = loader.load('https://threejs.org/examples/textures/sprites/circle.png');
+  for (let i = 0; i < E.fireCount; i++) {
+    const fireMat = new THREE.SpriteMaterial({ map: spriteTex, color: 0xff6a2a, transparent: true, blending: THREE.AdditiveBlending });
+    const smokeMat = new THREE.SpriteMaterial({ map: spriteTex, color: 0x333333, transparent: true, opacity: 0.35 });
+    const fire = new THREE.Sprite(fireMat);
+    const smoke = new THREE.Sprite(smokeMat);
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 8 + Math.random() * (E.areaRadius - 24);
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    fire.scale.set(9, 9, 1);
+    smoke.scale.set(18, 18, 1);
+    fire.position.set(x, 1, z);
+    smoke.position.set(x, 3, z);
+    scene.add(fire, smoke);
+    fireSprites.push({ sprite: fire, base: 9, t: Math.random() * 10 });
+    smokeSprites.push({ sprite: smoke, base: 18, t: Math.random() * 10 });
+
+    const fl = new THREE.PointLight(0xff7a2a, 0.8, 40);
+    fl.position.set(x, 5, z);
+    scene.add(fl);
+    fire.flickerLight = fl;
+  }
+}
+
+// =====================================
+// ロボット
+// =====================================
+let base, boom, arm, grapple, clawLeft, clawRight;
+const angles = {
+  baseRotation: 0,
+  boom: -0.55,
+  arm: 1.05,
+  grappleTilt: -0.5,
+  claw: 0.5
+};
+
+function createTrack(side) {
+  const trackGroup = new THREE.Group();
+  const trackMaterial = new THREE.MeshStandardMaterial({ color: 0x1a1f25, metalness: 0.5, roughness: 0.6 });
+  const jointMaterial  = new THREE.MeshStandardMaterial({ color: 0x2a3540, metalness: 0.4, roughness: 0.7 });
+
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 5.5), jointMaterial);
+  frame.castShadow = true;
+  trackGroup.add(frame);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.4, 0.4, 0.3, 24);
+  const wheelPositions = [-2.0, -0.7, 0.7, 2.0];
+  wheelPositions.forEach(zPos => {
+    const wheel = new THREE.Mesh(wheelGeo, trackMaterial);
+    wheel.castShadow = true;
+    wheel.rotation.z = Math.PI / 2;
+    wheel.position.z = zPos;
+    wheel.position.x = side === 'left' ? -0.2 : 0.2;
+    trackGroup.add(wheel);
+  });
+  return trackGroup;
+}
+
+const robot = { headLamp: null, headTarget: null, beamGroup: null, beamMesh: null };
+
+function createRobot() {
+  const bodyMat    = new THREE.MeshStandardMaterial({ color: 0xb82020, metalness: 0.6, roughness: 0.4, clearcoat: 0.6, clearcoatRoughness: 0.15 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0xf5d776, metalness: 0.5, roughness: 0.5 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, metalness: 0.85, roughness: 0.4 });
+
+  // 下部走行体
+  const undercarriage = new THREE.Group();
+  undercarriage.position.y = 0.4;
+  scene.add(undercarriage);
+  const trackLeft = createTrack('left'); trackLeft.position.x = -1.6; undercarriage.add(trackLeft);
+  const trackRight = createTrack('right'); trackRight.position.x = 1.6; undercarriage.add(trackRight);
+
+  // 上部旋回体
+  base = new THREE.Group();
+  base.position.y = 1.2;
+  scene.add(base);
+
+  // 車体
+  const baseChassis = new THREE.Mesh(new THREE.BoxGeometry(3.5, 1, 3), bodyMat);
+  baseChassis.castShadow = true;
+  base.add(baseChassis);
+
+  // キャブ
+  const cab = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 1.8), bodyMat);
+  cab.castShadow = true;
+  cab.position.set(-0.8, 1.1, 0.2);
+  base.add(cab);
+
+  // 窓
+  const windowMaterial = new THREE.MeshStandardMaterial({ color: 0x7ac0ff, opacity: 0.55, transparent: true, metalness: 0.0, roughness: 0.1, emissive: 0x1c2f47, emissiveIntensity: 0.2 });
+  const frontWindow = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.6, 0.1), windowMaterial);
+  frontWindow.position.set(-0.8, 1.3, 1.15);
+  base.add(frontWindow);
+
+  // アーム
+  boom = new THREE.Group();
+  const boomArm = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.6, 5), accentMat);
+  boomArm.castShadow = true;
+  boomArm.position.z = 2.5;
+  boom.add(boomArm);
+  const boomJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 0.8, 24), darkMetal);
+  boomJoint.castShadow = true; boomJoint.rotation.x = Math.PI / 2; boom.add(boomJoint);
+  boom.position.set(0.8, 0.2, 0);
+  base.add(boom);
+
+  arm = new THREE.Group();
+  const armArm = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 4), accentMat);
+  armArm.castShadow = true;
+  armArm.position.z = 2;
+  arm.add(armArm);
+  const armJoint = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.4, 0.7, 24), darkMetal);
+  armJoint.castShadow = true; armJoint.rotation.x = Math.PI / 2; arm.add(armJoint);
+  arm.position.z = 5;
+  boom.add(arm);
+
+  // グラップル
+  grapple = new THREE.Group();
+  const grappleBase = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), darkMetal);
+  grappleBase.castShadow = true;
+  grapple.add(grappleBase);
+  grapple.position.z = 4;
+  arm.add(grapple);
+
+  const clawGeometry = new THREE.BoxGeometry(0.3, 0.5, 1.5);
+  const clawMaterial = new THREE.MeshStandardMaterial({ color: 0xb8c7d9, metalness: 0.9, roughness: 0.25 });
+  clawLeft = new THREE.Mesh(clawGeometry, clawMaterial); clawLeft.castShadow = true; clawLeft.position.z = 0.75;
+  clawRight = new THREE.Mesh(clawGeometry, clawMaterial); clawRight.castShadow = true; clawRight.position.z = 0.75;
+  grapple.add(clawLeft, clawRight);
+
+  // サーチライト（スポット）
+  const headLamp = new THREE.SpotLight(0x99ddff, 0, 50, Math.PI * 0.12, 0.3, 1.5); // 角度を狭く
+  headLamp.castShadow = true;
+  headLamp.position.set(0.0, 0.2, 1.5);
+  const headTarget = new THREE.Object3D();
+  headTarget.position.set(0, 0.35, 12);
+  base.add(headLamp);
+  base.add(headTarget);
+  headLamp.target = headTarget;
+
+  // ランプ器具
+  const lampMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.15, 0.18, 0.3, 16),
+    new THREE.MeshStandardMaterial({ color: 0xddeeff, emissive: 0x5aa7ff, emissiveIntensity: 0.45, metalness: 0.6, roughness: 0.3 })
+  );
+  lampMesh.rotation.x = Math.PI / 2;
+  lampMesh.position.copy(headLamp.position);
+  base.add(lampMesh);
+
+  // 可視ビーム
+  const beamGroup = new THREE.Group();
+  beamGroup.position.copy(headLamp.position);
+
+  // ★ ビームのジオメトリを細く修正
+  const beamGeo = new THREE.ConeGeometry(0.4, 1.0, 64, 1, true);
+  beamGeo.rotateX(-Math.PI / 2);
+  beamGeo.translate(0, 0, 0.5);
+
+  const alphaCanvas = document.createElement('canvas');
+  alphaCanvas.width = 256; alphaCanvas.height = 64;
+  const ag = alphaCanvas.getContext('2d');
+  const lg = ag.createLinearGradient(0, 0, 256, 0);
+  lg.addColorStop(0.00, 'rgba(255,255,255,0.9)');
+  lg.addColorStop(0.35, 'rgba(255,255,255,0.5)');
+  lg.addColorStop(1.00, 'rgba(255,255,255,0.0)');
+  ag.fillStyle = lg; ag.fillRect(0, 0, 256, 64);
+  const alphaTex = new THREE.CanvasTexture(alphaCanvas);
+
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xaaddff,
+    transparent: true,
+    opacity: 0.6,
+    alphaMap: alphaTex,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide
+  });
+  const beamMesh = new THREE.Mesh(beamGeo, beamMat);
+  beamGroup.add(beamMesh);
+  beamGroup.visible = false;
+  base.add(beamGroup);
+
+  robot.headLamp = headLamp;
+  robot.headTarget = headTarget;
+  robot.beamGroup = beamGroup;
+  robot.beamMesh = beamMesh;
+
+  updateRobotPose();
+}
+
+function updateRobotPose() {
+  base.rotation.y = angles.baseRotation;
+  boom.rotation.x = angles.boom;
+  arm.rotation.x = angles.arm;
+  grapple.rotation.x = angles.grappleTilt;
+  clawLeft.position.x = -angles.claw;  clawLeft.rotation.y = -0.2;
+  clawRight.position.x =  angles.claw;  clawRight.rotation.y =  0.2;
+}
+
+createRobot();
+
+// =====================================
+// ★ ご要望に合わせた新しいカメラワーク
+// =====================================
+let startTime = performance.now();
+const totalDuration = 5.0;
+
+const K = [
+  // １）右斜め上空から撮影し、まず近づく
+  { t: 0.0, pos: new THREE.Vector3( 16.0, 12.0, 18.0) }, 
+  { t: 1.5, pos: new THREE.Vector3( 10.0,  8.0, 12.0) },
+  // ２）左斜めに遷移してさらにロボットに近づく
+  { t: 3.0, pos: new THREE.Vector3( -9.0,  5.0, 11.0) }, 
+  // ４）車体を左斜め下から煽るようにロボットを撮る (さらに正面寄りに)
+  { t: 4.2, pos: new THREE.Vector3( -3.0,  2.5,  8.0) }  
+];
+
+
+function easeInOutCubic(x){
+  return x < 0.5 ? 4*x*x*x : 1 - Math.pow(-2*x + 2, 3) / 2;
+}
+function lerpVec(a, b, t){
+  return new THREE.Vector3(
+    THREE.MathUtils.lerp(a.x, b.x, t),
+    THREE.MathUtils.lerp(a.y, b.y, t),
+    THREE.MathUtils.lerp(a.z, b.z, t)
+  );
+}
+function clamp(v, mn, mx){ return Math.min(Math.max(v, mn), mx); }
+
+function getCameraPositionAt(timeSec){
+  for (let i = 0; i < K.length - 1; i++){
+    const a = K[i], b = K[i+1];
+    if (timeSec >= a.t && timeSec < b.t){
+      const local = (timeSec - a.t) / (b.t - a.t);
+      const t = easeInOutCubic(THREE.MathUtils.clamp(local, 0, 1));
+      return lerpVec(a.pos, b.pos, t);
+    }
+  }
+  return K[K.length - 1].pos.clone();
+}
+
+// =====================================
+// アニメーションループ
+// =====================================
+function animate(){
+  requestAnimationFrame(animate);
+  const elapsed = (performance.now() - startTime) / 1000;
+  const t = Math.min(elapsed, totalDuration);
+  const e = clock.getElapsedTime();
+
+  // カメラ
+  const camPos = getCameraPositionAt(t);
+  camera.position.copy(camPos);
+  fill.position.copy(camera.position);
+
+  const lookTarget = new THREE.Vector3(0, 1.8, 0);
+  if (t >= 2.5) lookTarget.y = THREE.MathUtils.lerp(1.8, 2.4, clamp((t - 2.5) / 1.7, 0, 1));
+  camera.lookAt(lookTarget);
+
+  // ３）ロボットのアームが上がりかっこよく映す (2.8秒から4.0秒にかけて)
+  if (t >= 2.8 && t <= 4.0) {
+    const p = (t - 2.8) / (4.0 - 2.8);
+    const s = easeInOutCubic(p);
+    angles.baseRotation = THREE.MathUtils.lerp(0, 0.25, s); // 少し旋回
+    angles.boom = THREE.MathUtils.lerp(-0.55, -0.25, s);
+    angles.arm  = THREE.MathUtils.lerp(1.05,  0.65,  s);
+    angles.grappleTilt = THREE.MathUtils.lerp(-0.5, 0.02, s);
+    angles.claw = THREE.MathUtils.lerp(0.5, 0.78, s);
+    updateRobotPose();
+  }
+
+  // ５）ロボットの前面から光を出して、被災者をサーチする (4.2秒から)
+  if (robot.headLamp && robot.beamGroup && robot.beamMesh) {
+    if (t >= 4.2) {
+      const pOn = clamp((t - 4.2) / 0.8, 0, 1); // 0.8秒で点灯
+      const eOn = easeInOutCubic(pOn);
+      robot.headLamp.intensity = THREE.MathUtils.lerp(0, 8.0, eOn); // 少し強く
+
+      // 左右にスイープ
+      const sweep = Math.sin((t - 4.2) * Math.PI * 1.5) * 5.0;
+      robot.headTarget.position.set(sweep, 0.35, 12);
+
+      const dirLocal = new THREE.Vector3().subVectors(robot.headTarget.position, robot.headLamp.position);
+      const len = THREE.MathUtils.clamp(dirLocal.length(), 6, 18);
+      dirLocal.normalize();
+
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dirLocal);
+      robot.beamGroup.position.copy(robot.headLamp.position);
+      robot.beamGroup.quaternion.copy(q);
+
+      // ★ ビームの太さ（スケール）を修正
+      const farRadius = THREE.MathUtils.lerp(0.8, 1.2, eOn);
+      robot.beamMesh.scale.set(farRadius, farRadius, len);
+      
+      robot.beamGroup.visible = true;
+    } else {
+      robot.headLamp.intensity = 0.0;
+      robot.beamGroup.visible = false;
+    }
+  }
+
+  // 炎と煙のゆらぎ
+  fireSprites.forEach(obj => {
+    obj.t += 0.016;
+    const s = obj.base + Math.sin(e * 5 + obj.t) * 1.5;
+    obj.sprite.scale.set(s, s, 1);
+    if (obj.sprite.flickerLight) {
+        obj.sprite.flickerLight.intensity = 0.6 + Math.random() * 0.6;
+        obj.sprite.flickerLight.position.y = 5 + Math.sin(e * 3 + obj.t) * 0.4;
+    }
+  });
+  smokeSprites.forEach(obj => {
+    obj.sprite.position.y += 0.025;
+    const s = obj.base + Math.sin(e * 2 + obj.t) * 2.5;
+    obj.sprite.scale.set(s, s, 1);
+    if (obj.sprite.position.y > 24) obj.sprite.position.y = 3;
+  });
+
+  // 粉塵の動き
+  dustParticles.rotation.y += 0.0005;
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+// リサイズ
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
+
